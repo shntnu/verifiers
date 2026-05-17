@@ -1,76 +1,76 @@
+from datasets import Dataset
+
 import verifiers as vf
 
+SYSTEM_PROMPT = "Reply with exactly the requested phrase. Nothing else."
 
-@vf.reward(weight=1.0)
-async def exact_answer(task, state) -> float:
-    stdout = str(state.get("command", {}).get("stdout") or "")
-    return float(str(task["answer"]).lower() in stdout.lower())
-
-
-def source():
-    return [
-        {
-            "question": "Reply with exactly hello rlm.",
-            "answer": "hello rlm",
-        },
-        {
-            "question": "Reply with exactly taskset harness.",
-            "answer": "taskset harness",
-        },
-        {
-            "question": "Reply with exactly runtime boundary.",
-            "answer": "runtime boundary",
-        },
-        {
-            "question": "Reply with exactly sandbox lease.",
-            "answer": "sandbox lease",
-        },
-        {
-            "question": "Reply with exactly toolset scope.",
-            "answer": "toolset scope",
-        },
-        {
-            "question": "Reply with exactly group reward.",
-            "answer": "group reward",
-        },
-        {
-            "question": "Reply with exactly endpoint proxy.",
-            "answer": "endpoint proxy",
-        },
-        {
-            "question": "Reply with exactly cleanup signal.",
-            "answer": "cleanup signal",
-        },
-        {
-            "question": "Reply with exactly harbor task.",
-            "answer": "harbor task",
-        },
-        {
-            "question": "Reply with exactly recursive model.",
-            "answer": "recursive model",
-        },
-    ]
+TASKS = [
+    ("Reply with exactly hello rlm.", "hello rlm"),
+    ("Reply with exactly taskset harness.", "taskset harness"),
+    ("Reply with exactly runtime boundary.", "runtime boundary"),
+    ("Reply with exactly sandbox lease.", "sandbox lease"),
+    ("Reply with exactly toolset scope.", "toolset scope"),
+    ("Reply with exactly group reward.", "group reward"),
+    ("Reply with exactly endpoint proxy.", "endpoint proxy"),
+    ("Reply with exactly cleanup signal.", "cleanup signal"),
+    ("Reply with exactly harbor task.", "harbor task"),
+    ("Reply with exactly recursive model.", "recursive model"),
+]
 
 
-def load_taskset(config: vf.TasksetConfig):
-    return vf.Taskset(
-        source=source,
-        rewards=[exact_answer],
-        config=config,
+def build_dataset():
+    return Dataset.from_list([{"question": q, "answer": a, "info": {}} for q, a in TASKS])
+
+
+def _extract_text(completion) -> str:
+    if isinstance(completion, list):
+        parts = []
+        for msg in completion:
+            content = None
+            if isinstance(msg, dict):
+                content = msg.get("content", "")
+            elif hasattr(msg, "content"):
+                content = msg.content
+            if isinstance(content, str):
+                parts.append(content)
+        return " ".join(parts)
+    return str(completion)
+
+
+def _strip_think(text: str) -> str:
+    import re
+    return re.sub(r"<think>.*?</think>\s*", "", text, flags=re.DOTALL).strip()
+
+
+def exact_match_reward(completion, answer, **kwargs) -> float:
+    raw = _extract_text(completion)
+    text = _strip_think(raw).strip().lower()
+    target = answer.strip().lower()
+    if text == target:
+        return 1.0
+    if target in text:
+        return 0.8
+    words = target.split()
+    hits = sum(1 for w in words if w in text)
+    return 0.2 * (hits / len(words))
+
+
+def brevity_reward(completion, answer, **kwargs) -> float:
+    raw = _extract_text(completion)
+    text = _strip_think(raw)
+    length = len(text.split())
+    if length <= 5:
+        return 1.0
+    return max(0.0, 1.0 - (length - 5) / 20.0)
+
+
+def load_environment(**kwargs) -> vf.Environment:
+    rubric = vf.Rubric(
+        funcs=[exact_match_reward, brevity_reward],
+        weights=[0.8, 0.2],
     )
-
-
-def load_harness(config: vf.RLMConfig):
-    return vf.RLM(config=config)
-
-
-class HelloRLMEnvConfig(vf.EnvConfig):
-    taskset: vf.TasksetConfig
-    harness: vf.RLMConfig
-
-
-def load_environment(config: HelloRLMEnvConfig):
-    return vf.Env(
-        taskset=load_taskset(config=config.taskset),
-        harness=load_harness(config=config.harness),
+    return vf.SingleTurnEnv(
+        dataset=build_dataset,
+        system_prompt=SYSTEM_PROMPT,
+        rubric=rubric,
     )
